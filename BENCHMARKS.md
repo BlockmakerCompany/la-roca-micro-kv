@@ -1,169 +1,164 @@
-# 📈 Performance Benchmarks: La Roca Micro-KV
+# 📈 Benchmarks: La Roca Micro-KV
 
-This document details the stress tests and performance analysis of **La Roca Micro-KV** running in a production-grade Kubernetes environment. Our goal was to measure horizontal scalability and resource efficiency under synthetic high-concurrency loads.
+Mediciones de performance de **La Roca Micro-KV v1.3.0** ejecutadas sobre una única instancia local, en loopback, sin contenedores ni orquestación.
 
-## 🖥️ Test Environment
+> **Sobre el benchmark anterior:** el reporte original de este documento se corrió con la **primera versión del motor** sobre la máquina de un colega (bare metal, k6 contra Kubernetes con réplicas y quotas de cgroup). Esos datos eran reales, pero corresponden a una versión antigua del motor y a un entorno no disponible para re-mediciones; por eso se mantiene el reporte completo en el [historial de git](https://github.com/BlockmakerCompany/la-roca-micro-kv/commits/main/BENCHMARKS.md) y este documento lo reemplaza con mediciones de la versión actual sobre hardware disponible.
 
-The benchmarks were conducted on a high-density bare-metal node to ensure that any latency measured was a product of the software stack or network, rather than hardware starvation.
+## 🖥️ Entorno de medición (real)
 
-| Component | Specification |
+| Componente | Especificación |
 | :--- | :--- |
-| **Infrastructure** | Kubernetes Cluster (On-Premise / Bare Metal) |
-| **Host Hardware** | 120 Cores / 2TB RAM / Enterprise SSD |
-| **Operating System** | Ubuntu Server (Kernel 5.15.0+ / x86_64) |
-| **Runtime Architecture** | **Zero-Libc / Pure Assembly (x86_64)** |
-| **Orchestration** | K8s Pods with strict Resource Quotas (Cgroup enforcement) |
-| **Testing Tool** | k6 (Go-based Distributed Load Generator) |
+| **Máquina** | Laptop personal (host `Calipso`) |
+| **CPU** | Intel Core i5-1135G7 @ 2.40 GHz (Tiger Lake, 4 núcleos / 8 hilos, AVX-512) |
+| **RAM** | 22 GiB (compartida con el escritorio y otros procesos) |
+| **Disco** | NVMe local (partición raíz al 98% de ocupación) |
+| **SO** | Ubuntu (kernel 7.0.0-44-generic, x86_64) |
+| **Binario** | `bin/micro_rest` v1.3.0 — ELF64 estático (NASM 3.01 + `ld`) |
+| **Runtime** | Zero-libc / Assembly puro (x86_64) |
+| **Cliente de carga** | k6 (`/snap/bin/k6`), misma máquina, por loopback |
+| **Aislamiento** | Ninguno: sin cgroups, sin límites de CPU/RAM |
+| **Log** | `LOG_LEVEL=error` (el log en nivel `trace` agregaría I/O al camino caliente) |
 
-> **Note on Methodology:** While the host machine is a high-performance server, each instance of **La Roca** was intentionally "caged" using Kubernetes CPU/RAM limits to demonstrate the engine's ability to provide high throughput with minimal resource footprints.
+> **Carga ambiente:** durante la sesión la máquina no estaba idle (escritorio gráfico, Docker con contenedores de otros proyectos, ~14 GiB de RAM en uso). Los números son honestos para "máquina de desarrollo con carga ambiente", no para un entorno de laboratorio controlado.
 
----
+## 🧪 Metodología
 
-## 🚀 Execution 01: The Efficiency Baseline
-**Status:** ✅ SUCCESS | **ID:** `STRESS-01-BASE`  
-**Objective:** Establish a performance floor using minimal resource allocation.
+- Compilación: `make` (limpia previa), binario estático.
+- Servidor: instancia única en `localhost:8090`, base `db/` limpia y proceso reiniciado antes de cada escenario.
+- Carga: `tests/stress_test.js` (SWMR showcase): claves repartidas en los 26 shards alfabéticos, mezcla ~80% GET / ~20% POST, keep-alive, pool de 1.040 claves precargadas en el `setup()`.
+- Métricas: resumen de k6 + JSON crudo por request (`--out json`) para desglosar códigos de estado; RSS del proceso vía `/proc`; CPU vía `utime`/`stime` acumulados del proceso (incluye todos sus threads).
+- Fallos de precarga del `setup()` (resets de transporte al arrancar el servidor, 0–7 de 1.040 según el escenario) dejan claves faltantes que luego generan 404 en los GET. Esos 404 son un artefacto del tester, no del motor; se reportan por separado.
 
-### 🏗️ Infrastructure Profile
-| Component | Configuration | Engineering Context |
-| :--- | :--- | :--- |
-| **Replicas** | 1 (Singleton) | Single-process atomic execution. |
-| **CPU Limit** | **500m (0.5 Cores)** | Half a physical core via Cgroup limits. |
-| **RAM Limit** | 512 MiB | Deterministic memory footprint. |
+## 🎯 v1.3.0: el fix de `TCP_NODELAY` que cambió la foto
 
-### 📊 Performance Results
-| Metric | Value | Observation |
-| :--- | :--- | :--- |
-| **Concurrent Users (VUs)** | 50 | Sustained simultaneous connections. |
-| **Throughput** | **2,362.58 req/s** | Extremely high drain rate for the allocated CPU. |
-| **Error Rate** | **0.00%** | Absolute resilience under baseline load. |
-| **Latency (Avg)** | 19.93 ms | Stable response time. |
-| **Latency (P95)** | 32.52 ms | Low jitter; high predictability. |
+La versión v1.3.0 setea `TCP_NODELAY` en cada socket aceptado. La respuesta HTTP salía como varios `write()` separados y, con Nagle activo, cada segmento esperaba el ACK del anterior: el delayed-ACK de Linux (mínimo 40 ms) imponía un escalón fijo de ~40 ms por respuesta en carga.
 
-> **BlockMaker Analysis:** > We achieved a performance density of **~4.7 req/s per millicore**. In this environment, La Roca operates in a "steady state," bypassing the overhead of traditional runtimes. The 1.65ms minimum latency recorded confirms that the execution time is dominated by the network stack, not the engine's internal logic.
-
----
-
-## ⚠️ Execution 02: Massive Saturation (Stress to Failure)
-**Status:** 📉 SATURATED | **ID:** `STRESS-02-MASSIVE`  
-**Objective:** Identify the physical and kernel-level limits of a single-instance deployment.
-
-### 🏗️ Infrastructure Profile (Scale-Up)
-| Component | Configuration | Engineering Context |
-| :--- | :--- | :--- |
-| **Replicas** | 1 | Single-instance saturation test. |
-| **CPU Limit** | 2000m (2 Cores) | Increased compute to isolate I/O bottlenecks. |
-| **Users (VUs)** | **500** | **1000% increase** in concurrency vs Base. |
-
-### 📊 Performance Results
-| Metric | Value | Technical Analysis |
-| :--- | :--- | :--- |
-| **Total Requests** | 239,442 | 48% of the 0.5M goal reached before timeout. |
-| **Throughput** | 380.06 req/s | Significant drop due to resource contention. |
-| **Failure Rate** | **2.54%** | 6,082 requests rejected (Saturation point). |
-| **P95 Latency** | 644.34 ms | System entered a high-pressure state. |
-| **Max Latency** | **53.44 s** | Severe enqueuing in the TCP backlog. |
-
-### 🔍 Bottleneck Analysis: Why did it break?
-Despite doubling the CPU, performance degraded. Our diagnostic points to three specific contention points:
-
-1. **Socket Pressure (Kernel Level):** With 500 concurrent users, the `http_req_connecting` metric exploded to 128ms avg. The Linux Kernel's TCP Backlog was fully saturated; the engine could not drain the socket queue as fast as the network was filling it.
-2. **I/O Contention (WAL):** La Roca uses a Sharded Write-Ahead Log. 500 simultaneous threads competing for file descriptors and disk write-locks on the same physical volume created a massive I/O Wait state.
-3. **Orchestrator Overhead:** The internal K8s Service (ClusterIP) began dropping iterations (260k dropped) as the network fabric reached its limit for a single Pod target.
-
-> **BlockMaker Analysis:** > This test confirms that the "Scale-Up" approach for a single instance hits a hard wall at ~400 concurrent users. The bottleneck is not the Assembly logic, but the **Operating System's ability to manage high-concurrency I/O and Sockets**. This justifies the need for the horizontal scaling strategy implemented in Execution 03.
-
----
-
-## 📈 Execution 03: Scaled Resilience (Horizontal Scaling)
-**Status:** ✅ SIGNIFICANT IMPROVEMENT | **ID:** `STRESS-03-SCALED`  
-**Objective:** Validate the horizontal scalability of the sharded architecture under a half-million request load.
-
-### 🏗️ Infrastructure Profile (Scale-Out)
-| Component | Configuration | Engineering Context |
-| :--- | :--- | :--- |
-| **Replicas** | **3 Pods** | Distributed Sharding via Round Robin balancing. |
-| **Total Requests** | 500,000 | Massive volume persistence test. |
-| **CPU Limit** | 1000m per Pod | Sufficient headroom for high-concurrency bursts. |
-| **Tester Node** | 1 Dedicated Pod | **Critical Bottleneck:** Hit 2.8 GiB RAM saturation. |
-
-### 📊 Comparative Performance (vs. Execution 02)
-| Metric | Execution 02 (1 Replica) | Execution 03 (3 Replicas) | Impact |
+| Métrica (1 VU, mismo entorno) | Antes del fix | Después del fix | Δ |
 | :--- | :--- | :--- | :--- |
-| **Success Rate** | ~2% (Saturation) | **98.97%** | **Full Recovery** |
-| **Successful Reqs** | 6,153 | **494,841** | **Massive Drain** |
-| **Throughput** | 380 req/s | 859 req/s | +125% Stability |
-| **P95 Latency** | 661.2 ms | 301.2 ms | 50% Reduction |
+| Throughput | 143 req/s | **2.579 req/s** | **×18** |
+| Latencia (mediana) | 0,83 ms | **87 µs** | ×9,5 menor |
+| Latencia (p95) | 40,9 ms | **0,80 ms** | ×51 menor |
 
-### 🔍 The "Tester Paradox" Analysis
-During this execution, we observed that while the 3 Assembly replicas remained idle (~10% CPU usage), the throughput did not reach Execution 01 levels (2,300+ req/s).
-1. **Tester Congestion:** The k6 process reached a memory ceiling of 2.8GB while tracking 500k unique metrics. The testing tool spent more CPU cycles managing its own telemetry than sending packets.
-2. **Ghost Errors (1.03%):** Detailed log analysis shows that the small percentage of failures were `i/o timeouts` on the *client-side*. The engine responded, but the saturated tester could not process the response in time.
-3. **App Underutilization:** The Assembly pods were essentially "waiting" for the tester. This proves the engine's capacity far exceeds the current testing infrastructure's ability to saturate it.
-
-> **BlockMaker Analysis:** > Horizontal scaling successfully mitigated the kernel-level socket pressure seen in Execution 02. The bottleneck has been effectively pushed back to the client/generator layer, confirming that **La Roca** is stable and ready for massive parallel workloads.
+Todo lo que sigue fue medido con el fix aplicado.
 
 ---
 
-## ⚖️ Execution 04: Structural Stability (The Glass Ceiling)
-**Status:** ✅ STEADY STATE | **ID:** `STRESS-04-FINAL`  
-**Objective:** Evaluate long-term stability and identify the impact of strict orchestration quotas on micro-latency.
+## 🚀 Ejecución 01: Baseline (50 VUs, 30 s)
 
-### 🏗️ Infrastructure Profile (Constrained Scale)
-| Component | Configuration | Engineering Context |
-| :--- | :--- | :--- |
-| **Replicas** | 3 Pods | High-availability distributed state. |
-| **Host Hardware** | **120 Cores / 2TB RAM** | Massive bare-metal capacity available. |
-| **CPU Quota** | **500m (0.5 Cores)** | Strict "Cage" enforced per Pod. |
-| **RAM Quota** | 1 GiB | Over-provisioned for buffer safety. |
+**Objetivo:** piso de performance con concurrencia baja.
 
-### 📊 Performance Results
-| Metric | Value | Technical Analysis |
-| :--- | :--- | :--- |
-| **Peticiones Totales** | 345,011 | Over 1/3 of a million writes processed. |
-| **Throughput** | 560.32 req/s | Deterministic flow under throttled conditions. |
-| **Success Rate** | **98.28%** | High resilience; errors isolated to network timeouts. |
-| **Latency (Avg)** | 323.27 ms | Latency floor dictated by the orchestrator. |
-| **RAM Footprint** | 35Mi - 239Mi | Extremely efficient shard management. |
-
-### 🔍 Analysis: The "CPU Throttling" Paradox
-The most revealing finding of Execution 04 is the conflict between the engine's speed and the orchestrator's rules:
-1. **The Fast Engine:** Internal logs confirm that the Assembly engine processes each KV operation in **microseconds**.
-2. **The Slow Cage:** Because the host has 120 cores but the Pod is limited to 0.5 cores, Kubernetes triggers **CPU Throttling**. When the engine finishes its work "too fast," the orchestrator puts the process to sleep to stay within the 500m quota.
-3. **Induced Latency:** The 323ms average latency is not a product of code inefficiency, but a "tax" paid to the Cgroup controller.
-
-> **BlockMaker Analysis:** > In **La Roca**, latency is a byproduct of infrastructure constraints, not execution logic. We have reached a point where the software is "too efficient" for standard cloud quotas. To unlock the full potential of this architecture, it must be deployed with higher CPU shares or on "Uncaged" bare metal.
+| Métrica | Valor |
+| :--- | :--- |
+| Requests totales | 182.588 |
+| **Throughput** | **5.867 req/s** |
+| HTTP 200 | 182.505 (99,95%) |
+| Errores de transporte | 83 |
+| **HTTP 5xx del motor** | **0** |
+| Latencia (avg) | 8,1 ms |
+| Latencia (mediana) | 107 µs |
+| Latencia (p95) | 41,6 ms |
+| Latencia (max) | 171 ms |
+| RAM del proceso (pico) | 41,7 MB |
 
 ---
 
-## 🏁 Final Benchmark Conclusion
-Through these four executions, **La Roca Micro-KV** has proven:
-* **Predictability:** No Garbage Collection (GC) or JIT-induced spikes.
-* **Resilience:** The system survived massive saturation (STRESS-02) without a single `CrashLoopBackOff`.
-* **Efficiency:** We achieved industrial-grade throughput on a fraction of a single core.
+## ⚠️ Ejecución 02: Saturación (500 VUs, 30 s)
 
-**The architecture is validated. La Roca is ready for the metal.**
+**Objetivo:** medir el comportamiento bajo presión de cola extrema.
 
----
+| Métrica | Valor |
+| :--- | :--- |
+| Requests totales | 167.893 |
+| **Throughput** | **3.262 req/s** |
+| HTTP 200 | 167.826 (99,96%) |
+| Errores de transporte | 67 |
+| **HTTP 5xx del motor** | **0** |
+| Latencia (avg) | 114,2 ms |
+| Latencia (mediana) | 131 µs |
+| Latencia (p95) | 420 ms |
+| Latencia (max) | 20,5 s |
+| RAM del proceso (pico) | 38,8 MB |
 
-## 🏁 Final Technical Conclusion
-
-The data collected across these four executions confirms that **La Roca Micro-KV** is not just a proof of concept, but a viable architecture for high-frequency, resource-constrained environments. By returning to the metal, we have effectively eliminated the **non-deterministic overhead** that plagues modern stacks (Garbage Collection pauses, JIT compilation spikes, and heavy runtime scheduling).
-
-### Key Takeaways:
-
-1. **Horizontal Predictability:** The sharding architecture scales with near-linear stability. Adding replicas successfully redistributes socket pressure without increasing internal complexity.
-2. **Extreme Resource Efficiency:** Achieving high throughput (~2.3k req/s) with sub-core CPU allocations (500m) suggests a massive reduction in Total Cost of Ownership (TCO) for large-scale deployments.
-3. **Structural Stability:** The system demonstrated "graceful degradation" under extreme stress. Even when the Linux Kernel and the network fabric hit their limits, the Assembly core remained stable, avoiding the dreaded `CrashLoopBackOff` typical of memory-heavy runtimes.
-
-> **The BlockMaker Verdict:** > When you remove the layers between the logic and the silicon, performance stops being a goal and starts being a guarantee. **La Roca is ready for production-grade workloads where efficiency is non-negotiable.**
+**Análisis:** con el transporte desbloqueado, 500 VUs procesan 167k requests sin un solo 5xx. La mediana de 131 µs confirma que el motor sigue despachando en microsegundos: el max de 20,5 s es tiempo de espera en el backlog, no trabajo del motor. El throughput baja respecto a 50 VUs porque la capa de aceptación (accept serial + 16 readers) se convierte en el cuello a partir de ~100 VUs.
 
 ---
 
-*End of Report | Lead Architect: Fernando Ezequiel Mancuso | 2026*
+## 📈 Ejecución 03: Rampa escalonada (50 → 800 VUs, 30 s por tramo)
+
+**Objetivo:** ubicar el punto de rendimiento óptimo de concurrencia.
+
+| Tramo | VUs objetivo | Throughput | HTTP 200 |
+| :--- | :--- | :--- | :--- |
+| 0–30 s | 50 | **5.820 req/s** | 174.544 |
+| 30–60 s | 100 | 4.396 req/s | 131.828 |
+| 60–90 s | 200 | 4.392 req/s | 131.737 |
+| 90–120 s | 400 | 4.420 req/s | 132.581 |
+| 120–150 s | 800 | 3.820 req/s | 114.524 |
+
+| Totales de la ejecución | Valor |
+| :--- | :--- |
+| Requests totales | 699.642 |
+| HTTP 200 | 699.378 (99,96%) |
+| Errores de transporte | 264 |
+| **HTTP 5xx del motor** | **0** |
+| Throughput promedio | 3.606 req/s |
+| Latencia (mediana / p95 / max) | 104 µs / 278 ms / 19,5 s |
+| RAM del proceso (pico) | 147,7 MB |
+
+**Análisis:** el punto dulce está en **baja concurrencia**: ~5.900 req/s con 50 VUs. A partir de ~100 VUs el throughput baja ~25% y se estabiliza (~4.400 req/s) hasta 400 VUs; a 800 VUs cae a ~3.800 req/s. La curva ya no es de "cola infinita" como antes del fix: es el costo de administración de conexiones de la capa de aceptación, que será el próximo cuello a atacar.
 
 ---
 
-**Lead Architect:** [Fernando Ezequiel Mancuso](https://www.linkedin.com/in/fernando-ezequiel-mancuso-54a2737/)  
-**Benchmark Design & Execution:** [Lucas Campos de Souza](mailto:lucas.desouza@blockmaker.com)  
-**Engineering Team:** BlockMaker  
+## ⚖️ Ejecución 04: Estabilidad (200 VUs, 150 s)
+
+**Objetivo:** descartar degradación en el tiempo y presión de disco.
+
+| Métrica | Valor |
+| :--- | :--- |
+| Requests totales | 541.373 |
+| **Throughput (sostenido 150 s)** | **3.444 req/s** |
+| HTTP 200 | 538.214 (99,42%) |
+| 404 (7 claves faltantes por warmup) | 2.826 |
+| Errores de transporte | 333 (0,06%) |
+| **HTTP 5xx del motor** | **0** |
+| Latencia (avg) | 55,8 ms |
+| Latencia (mediana) | 108 µs |
+| Latencia (p95) | 200 ms |
+| Latencia (max) | 8,3 s |
+| RAM del proceso (pico) | 114,3 MB |
+| Datos persistidos (`db/`) | 217 MB |
+
+**Análisis:** 541k requests en 2,5 minutos con throughput plano y sin deriva. El 0,58% de fallos se explica casi íntegramente por los 404 de las 7 claves cuyo POST de warmup falló (artefacto del tester); excluyéndolos, el fallo real es 0,06% (resets de transporte en el lado del cliente). El RSS crece hasta 114 MB con 200 conexiones activas y se estabiliza: ahora que el motor atiende de verdad, el footprint escala con el número de conexiones concurrentes, no con el volumen de datos. 217 MB de datos persistidos sin inflado aparente.
+
+---
+
+## 🔥 Costo de CPU por request (campaña dedicada)
+
+Contabilidad de CPU del proceso (`utime` + `stime` de `/proc/<pid>/stat`, incluye los 17 threads) durante 15 s a ~6.300 req/s con 50 VUs:
+
+| Métrica | Valor |
+| :--- | :--- |
+| Requests servidos | 100.128 |
+| CPU consumida | **5,31 s** (0,70 s user + 4,61 s sys) |
+| **CPU por request** | **≈ 53 µs/request** |
+| Uso de CPU total | ~34% de un núcleo |
+
+**Análisis:** el costo de cómputo por request se mantuvo (~50 µs, parse + B+Tree + WAL `O_DSYNC` + respuesta): lo que cambió con `TCP_NODELAY` no es cuánto trabaja el motor por request, sino que el transporte dejó de interrumpirlo. La mayor parte es tiempo de sistema (syscalls de red + WAL), no código del motor. A ~6.300 req/s el motor usa un tercio de un core, y k6 (el cliente, en la misma máquina) empieza a competir por CPU: el techo real de la instancia probablemente sea mayor medido desde otra máquina.
+
+## 🔍 Hallazgos
+
+1. **`TCP_NODELAY` fue el cuello principal de la v1.2.x:** un escalón de 40 ms (delayed-ACK) en cada respuesta, impuesto por escribir la respuesta en varios `write()`. Corregido en v1.3.0: mediana de ~107 µs en carga y techo de throughput ×9.
+2. **Throughput máximo ~5.900-6.300 req/s por instancia**, alcanzado con *poca* concurrencia (~50 VUs); por encima de ~100 VUs la capa de aceptación empieza a pagar sobrecosto (~25% menos throughput).
+3. **Cero 5xx en ~1.700.000 requests** acumuladas en las corridas de v1.3.0: el motor no produjo ni una sola respuesta de error interno, ni siquiera a 800 VUs.
+4. **Latencia por request de decenas de µs:** mediana de 87-131 µs en todos los escenarios; las colas del backlog explican las colas de latencia bajo alta concurrencia, no el trabajo del motor.
+5. **Errores de transporte residuales (0,01-0,06%):** resets concentrados en el arranque (warmup del tester) y algunos bajo presión extrema; del lado del cliente/loopback, no del motor.
+6. **Footprint de RAM pequeño y escalable con conexiones:** 39-148 MB en los escenarios más agresivos; sin evidencia de fuga en 2,5 min sostenidos.
+
+## 🏁 Conclusión
+
+Sobre una laptop con carga ambiente, una instancia de **La Roca v1.3.0** (binario estático, sin afinamiento) sostiene **~5.900 req/s con 99,95% de éxito usando un tercio de un core y < 50 MB de RAM**, y ~3.400 req/s sostenidos durante minutos a 200 conexiones concurrentes, siempre con cero errores internos. El fix de una línea (`TCP_NODELAY`) multiplicó por 9 el techo de throughput y bajó la mediana de latencia un orden de magnitud: el motor era rápido, el transporte lo tapaba.
+
+Lo que **este benchmark no mide**: escalado horizontal multi-instancia, red real (no loopback), presión de disco bajo I/O concurrente, y el efecto de quotas de cgroup — el benchmark original (v1.x, en la máquina de un colega, disponible en el historial de git) sí cubrió parte de ese terreno. El siguiente cuello identificado es la capa de aceptación (accept serial + 16 readers), que degrada ~25% el throughput por encima de 100 VUs.
+
+**Lead Architect:** [Fernando Ezequiel Mancuso](https://www.linkedin.com/in/fernando-ezequiel-mancuso-54a2737/)
 **Project:** La Roca Micro-KV — *2026*

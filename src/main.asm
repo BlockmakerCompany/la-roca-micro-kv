@@ -47,6 +47,8 @@ section .data
     tv_timeout   dq 1, 0            ; 1 second timeout for Keep-Alive sockets.
                                     ; 10ms was too aggressive: under high VU load it closed
                                     ; idle keep-alive connections mid-handshake (EOF/RST).
+    ; TCP_NODELAY optval (int = 1)
+    nodelay_one  dd 1
     keep_alive_str db "keep-alive"
 
     ; Flags for sys_clone: CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
@@ -275,6 +277,19 @@ reader_entry:
     mov rdx, 20                 ; SO_RCVTIMEO
     lea r10, [tv_timeout]       ; struct timeval
     mov r8, 16                  ; sizeof(timeval)
+    syscall
+
+    ; 🛡️ Set TCP_NODELAY: the HTTP response is emitted as several write()
+    ; calls (headers / content-length / delimiter / body). With Nagle
+    ; enabled each subsequent segment waits for the ACK of the previous
+    ; one, and the peer's delayed ACK (min 40ms on Linux) turns into a
+    ; fixed ~40ms latency step on every response under load.
+    mov rax, 54                 ; sys_setsockopt
+    mov rdi, [fs:TLS_CLIENT_FD]
+    mov rsi, 6                  ; IPPROTO_TCP
+    mov rdx, 1                  ; TCP_NODELAY
+    lea r10, [nodelay_one]      ; int optval = 1
+    mov r8, 4                   ; sizeof(int)
     syscall
 
 .keep_alive_loop:

@@ -505,11 +505,11 @@ services:
       - "80:8080"
 
   node-1:
-    image: blockmaker/la-roca-kv:1.2.0
+    image: blockmaker/la-roca-kv:1.3.0
     volumes: ["./data/n1:/app/db"]
 
   node-2:
-    image: blockmaker/la-roca-kv:1.2.0
+    image: blockmaker/la-roca-kv:1.3.0
     volumes: ["./data/n2:/app/db"]
 ```
 
@@ -553,7 +553,7 @@ The chart automatically configures a **Headless Service** and an **Envoy Front-P
 * **Resource Pinning:** Each pod is "caged" with the exact CPU/RAM limits validated in our [Benchmarks](./BENCHMARKS.md), ensuring deterministic micro-latency.
 * **Automatic Discovery:** Envoy dynamically updates its hash ring as Kubernetes scales the La Roca pods up or down.
 
-> **Engineering Tip:** To achieve the performance levels seen in our reports (2,300+ req/s), ensure your Kubernetes nodes have enough headroom to avoid the orchestrator's CPU throttling.
+> **Engineering Tip:** To achieve the performance levels seen in our reports (~5,900 req/s single instance), ensure your Kubernetes nodes have enough headroom to avoid the orchestrator's CPU throttling.
 
 #### 🔍 Note on Distributed Search (Aggregator Pattern)
 By design, **La Roca** is a point-access engine optimized for $O(1)$ complexity. In a sharded cluster, while `GET` and `POST` operations are routed deterministically by Envoy, complex `SEARCH` queries follow a **Scatter-Gather** pattern.

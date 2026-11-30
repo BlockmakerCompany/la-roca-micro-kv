@@ -209,7 +209,7 @@ La Roca is designed to be the bedrock of a new generation of hyper-efficient inf
 
 * **Design & Architecture:** Fernando E. Mancuso & BlockMaker Engineering
 * **Organization:** [BlockmakerCompany](https://github.com/BlockmakerCompany)
-* **Release:** April 2026 | Stable Build 1.2.0
+* **Release:** November 2026 | Stable Build 1.3.0
 * **Inquiries:** For industrial integration or low-level consulting, reach out via [GitHub Issues](https://github.com/BlockmakerCompany/la-roca-micro-kv/issues).
 
 > *"If it requires a library, it doesn't belong in the core."* > — **The BlockMaker Manifesto**
