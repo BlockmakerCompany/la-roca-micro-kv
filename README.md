@@ -966,14 +966,43 @@ docker-compose logs -f kvs-api
 
 ---
 
-## 🗺️ Roadmap & Future Vision
+## 🗺️ Roadmap & Production Readiness Vision
 
-We are just scratching the surface of what "Back-to-the-Metal" engineering can do.
+La Roca Micro-KV is evolving from a bare-metal engine into a production-grade, cloud-native data store—without sacrificing our zero-dependency, pure Assembly philosophy.
 
-* [ ] **The Overseer (Aggregator v1):** A high-concurrency coordinator in Go/Rust to handle multi-shard aggregate queries.
-* [ ] **io_uring Integration:** Moving beyond standard syscalls to leverage Linux's latest asynchronous I/O interface for even lower latency.
-* [ ] **Hardware-Locked Shards:** Native support for CPU pinning (affinity) directly from the engine configuration.
-* [ ] **Prometheus Exporter (Assembly-native):** Real-time metrics exported directly from the core without external dependencies.
+> **Perimeter Policy:** TLS termination (TLS 1.3 / mTLS) and API-key authentication are deliberately **out of scope** for the core engine. They are delegated to a dedicated gateway (e.g., Envoy) running as a front-proxy or sidecar, as already orchestrated by our [Helm chart](./charts/la-roca). This keeps the core at zero dependencies and ~10KB while enterprise compliance is handled by battle-tested edge infrastructure.
+>
+> 🟡 = partially implemented in the current engine (see notes for what already exists and what remains).
+>
+> 📍 **Live status tracker:** the full audit behind this roadmap—evidence per item (`file:line`), what exists, what's missing, and the prioritized work queue—lives in [`STATUS.md`](./STATUS.md).
+
+### Phase 1: Consolidate the Base (Contracts, Probes & Load Control)
+Low-hanging fruit: every item below already has part of its machinery built inside the engine.
+
+- [ ] 🟡 **Explicit HTTP Backpressure (`429` / `503`):** The futex ring buffer already applies backpressure at the queue level (no busy-poll, no overflow) and `TCP_NODELAY` is set on every socket (`src/core/worker.asm`, `src/main.asm`). Remaining: deterministic load-shedding responses (`429` / `503`) when the ring saturates, `SO_SNDTIMEO`, and strict header bounds against Slowloris attacks.
+- [ ] 🟡 **OpenAPI 3.1 Specification & `/v1/` Versioning:** A formal contract (`openapi.yaml`, currently 3.0.0) exists. Remaining: upgrade to OpenAPI 3.1 and move endpoints under a versioned `/v1/` namespace for automated client SDK generation.
+- [ ] 🟡 **Kubernetes-Native Health Probes:** `/live` and `/stats` are routed today; a `handle_ready` handler already exists in `src/handlers/base.asm` but is **not routed yet**. Remaining: wire `/ready` into `router_system.asm`, then move to the dedicated, non-blocking `/v1/health/live` (process responsiveness) and `/v1/health/ready` (WAL recovery complete & shards mapped) namespace.
+- [ ] 🟡 **WAL Group Commit (`O_DSYNC` Batching):** The WAL is opened with `O_DSYNC` and shard mmaps are already group-flushed every N writes (`FLUSH_EVERY` in `src/core/worker.asm`). Remaining: coalesce concurrent WAL appends into single physical disk flushes to eliminate NVMe/SSD IOPS bottlenecks under heavy write bursts.
+- [ ] **Hardware-Locked Shards:** Native CPU pinning (thread affinity via `sched_setaffinity`) directly configurable via environment variables to eliminate cross-NUMA cache misses. Small syscall surface, high determinism payoff.
+
+### Phase 2: Day-2 Operations & Self-Healing (Reliability)
+- [ ] **Graceful Shutdown (`SIGTERM` / `SIGINT`):** Intercept termination signals to stop accepting new connections, drain in-flight ring buffer jobs, flush dirty shards/WAL to disk, and close sockets cleanly.
+- [ ] **Hot-Reload (`SIGHUP`):** Dynamic reconfiguration of log levels, timeouts, and backpressure thresholds with zero downtime.
+- [ ] **WAL Compaction & Hot Snapshots:** Background log compaction and point-in-time consistent snapshots without stalling the Writer thread.
+
+### Phase 3: Dual-Port Data Plane & Async I/O (Throughput)
+The heavy machinery: new data plane and kernel-async I/O, on top of a stabilized core.
+
+- [ ] **RocaWire UDP Binary Protocol (Port `9090`):** Introduce a dedicated, connectionless UDP data plane alongside the existing HTTP/1.1 REST interface (`8080`). Features a 12-byte register-aligned binary header, zero handshake overhead, native bulk batching, and adaptive MTU-aware compression (LZ4/SIMD) to unlock 100k–300k+ ops/s without sacrificing REST compatibility.
+- [ ] **Batch Syscalls & `io_uring` Integration:** Leverage `recvmmsg`/`sendmmsg` for UDP packet batching and Linux `io_uring` for async, multi-core network I/O without kernel-space lock contention. (Multi-core scaling is already live today via `SO_REUSEPORT` + one reader thread per core; `io_uring` is the follow-up described in `docs/ADR-0001-concurrency-model.md`.)
+
+### Phase 4: Cloud-Native Observability (OpenTelemetry Standard)
+- [ ] **Native OTLP Metrics Exporter:** Export RED metrics (Rate, Errors, Duration histograms), ring-buffer saturation, RSS memory, and open FDs directly from Assembly using OpenTelemetry protocols—zero sidecars required.
+- [ ] **W3C Trace Context Propagation:** Parse and propagate the `traceparent` HTTP header across requests and structured JSON logs so La Roca integrates seamlessly into distributed traces.
+
+### Phase 5: Portability & Supply Chain
+- [ ] 🟡 **Verifiable Releases:** Automated SHA-256 checksums, signed static binaries, and CI performance regression gates on every release. (Security CI is already in place—Trivy, Gitleaks, Semgrep in `.github/workflows/security.yml`; the release pipeline is the missing piece.)
+- [ ] **ARM64 (AArch64) Native Port:** Full instruction-set port targeting AWS Graviton, Ampere, and Edge Linux deployments.
 
 ---
 

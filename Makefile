@@ -11,10 +11,13 @@ ASM_FLAGS = -f elf64 -i ./ -i src/include/
 LD        = ld
 
 # --- Directory Structure ---
-SRC_DIR     = src
-ROUTERS_DIR = $(SRC_DIR)/routers
-BUILD_DIR   = build
-BIN_DIR     = bin
+SRC_DIR      = src
+ROUTERS_DIR  = $(SRC_DIR)/routers
+CONCRETE_DIR = $(SRC_DIR)/concrete
+GRID_DIR     = $(CONCRETE_DIR)/grid
+OPS_DIR      = $(SRC_DIR)/ops
+BUILD_DIR    = build
+BIN_DIR      = bin
 
 # --- Object Manifest ---
 OBJS = $(BUILD_DIR)/main.o \
@@ -40,7 +43,18 @@ OBJS = $(BUILD_DIR)/main.o \
        $(BUILD_DIR)/get.o \
        $(BUILD_DIR)/del.o \
        $(BUILD_DIR)/scan.o \
-       $(BUILD_DIR)/stats.o
+       $(BUILD_DIR)/stats.o \
+       $(BUILD_DIR)/concrete_geom.o \
+       $(BUILD_DIR)/concrete_shm.o \
+       $(BUILD_DIR)/concrete_state.o \
+       $(BUILD_DIR)/concrete_telemetry.o \
+       $(BUILD_DIR)/concrete_cmd_rx.o \
+       $(BUILD_DIR)/concrete_dispatch.o \
+       $(BUILD_DIR)/concrete_mailbox.o \
+       $(BUILD_DIR)/shard_mask.o \
+       $(BUILD_DIR)/grid_slot.o \
+       $(BUILD_DIR)/grid_route.o \
+       $(BUILD_DIR)/shutdown.o
 
 # --- Primary Build Targets ---
 
@@ -103,6 +117,32 @@ $(BUILD_DIR)/wal.o: $(SRC_DIR)/data/wal.asm
 
 # 6. Handlers
 $(BUILD_DIR)/%.o: $(SRC_DIR)/handlers/%.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+
+# 7. Concrete SHM Bridge, Data Plane & Grid Control Plane
+$(BUILD_DIR)/concrete_geom.o: $(CONCRETE_DIR)/concrete_geom.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/concrete_shm.o: $(CONCRETE_DIR)/concrete_shm.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/concrete_state.o: $(CONCRETE_DIR)/concrete_state.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/concrete_telemetry.o: $(CONCRETE_DIR)/concrete_telemetry.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/concrete_cmd_rx.o: $(CONCRETE_DIR)/concrete_cmd_rx.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/concrete_dispatch.o: $(CONCRETE_DIR)/concrete_dispatch.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/concrete_mailbox.o: $(CONCRETE_DIR)/concrete_mailbox.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/shard_mask.o: $(GRID_DIR)/shard_mask.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/grid_slot.o: $(GRID_DIR)/grid_slot.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+$(BUILD_DIR)/grid_route.o: $(GRID_DIR)/grid_route.asm
+	$(ASM) $(ASM_FLAGS) $< -o $@
+
+# 8. Day-2 Operations
+$(BUILD_DIR)/shutdown.o: $(OPS_DIR)/shutdown.asm
 	$(ASM) $(ASM_FLAGS) $< -o $@
 
 # --- Automation & Testing ---

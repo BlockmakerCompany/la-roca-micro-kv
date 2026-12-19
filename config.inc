@@ -57,7 +57,9 @@
 %define TLS_Q_PREFIX        8496       ; 256 bytes: scan 'prefix' param
 %define TLS_Q_STARTKEY      8752       ; 256 bytes: scan 'startkey' param
 %define TLS_Q_LIMIT         9008       ; dword: scan 'limit' param
-%define TLS_SIZE            9024       ; total per-thread context (16-byte aligned)
+%define TLS_TRACEPARENT     9024       ; 64 bytes: validated W3C traceparent
+%define TLS_TP_VALID        9088       ; byte: 1 when TLS_TRACEPARENT is valid
+%define TLS_SIZE            9104       ; total per-thread context (16-byte aligned)
 
 ; -----------------------------------------------------------------------------
 ; Global Macros (Overloaded)

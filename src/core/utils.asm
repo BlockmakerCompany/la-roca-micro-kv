@@ -171,6 +171,7 @@ log_msg:
 ; _print_rax_to_ascii: ITOS helper.
 ; -----------------------------------------------------------------------------
 _print_rax_to_ascii:
+    push rbx                    ; callee-saved: callers keep state in RBX
     lea rdi, [ascii_ts + 23]
     mov byte [rdi], 0
     mov rbx, 10
@@ -188,4 +189,5 @@ _print_rax_to_ascii:
     mov rax, 1
     mov rdi, 2
     syscall
+    pop rbx
     ret

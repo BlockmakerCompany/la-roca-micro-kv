@@ -13,6 +13,7 @@ extern rt_slot_size
 extern rt_slots_per_shard
 extern recalc_offsets           ; From config_runtime.asm
 extern btree_init
+extern shard_mask_check         ; Split-brain ownership guard (Story 3.2)
 
 section .data
     db_dir       db "db", 0
@@ -37,6 +38,7 @@ section .text
     global init_storage
     global flush_shard
     global flush_all_shards
+    global flush_all_shards_sync
     global get_shard_ptr
     global get_shard_index
     global shard_seq_inc
@@ -124,9 +126,19 @@ flush_shard:
 ; the shard files eventually consistent so recovery can later skip stale WAL.
 ; Uses MS_ASYNC (not MS_SYNC): the kernel schedules writeback without blocking
 ; the writer, avoiding the periodic ~1.7GB stall that MS_SYNC would reintroduce.
-; Clobbers RAX, RBX, R12, RSI, RDX, RDI.
+; Clobbers RAX, RBX, R12, R13, RSI, RDX, RDI.
 ; -----------------------------------------------------------------------------
 flush_all_shards:
+    push r13
+    mov r13, MS_ASYNC
+    jmp _flush_all_run
+
+; flush_all_shards_sync: blocking variant for the graceful-shutdown path.
+flush_all_shards_sync:
+    push r13
+    mov r13, MS_SYNC
+
+_flush_all_run:
     push rbx
     push r12
     xor r12, r12
@@ -139,7 +151,7 @@ flush_all_shards:
     mov rdi, rbx
     mov rax, 26                 ; sys_msync
     mov rsi, db_size
-    mov rdx, MS_ASYNC
+    mov rdx, r13
     syscall
 .fa_next:
     inc r12
@@ -147,6 +159,7 @@ flush_all_shards:
 .fa_done:
     pop r12
     pop rbx
+    pop r13
     ret
 
 ; -----------------------------------------------------------------------------
@@ -244,6 +257,13 @@ init_storage:
 .existing_db:
     ; Path B: Existing DB. Sync Runtime Config with Disk Values.
     mov [rt_slot_size], r15     ; Force Slot Size from Disk (r15 already has it)
+
+    ; Split-brain guard: a non-empty shard this node does not own -> exit 4.
+    cmp qword [rbx], 0
+    je .owned_ok
+    mov rdi, r12
+    call shard_mask_check
+.owned_ok:
 
     mov r15, qword [rbx + 32]   ; Load Key Size from Disk
     test r15, r15

@@ -21,7 +21,18 @@ extern parse_log_level
 extern log_msg
 extern route_request
 extern recover_from_wal
+extern read_full_request    ; HTTP framing (headers + Content-Length body)
+extern parse_traceparent    ; W3C trace context extraction (Story 4.3)
 extern writer_entry_point   ; <--- Import the Writer Thread from worker.asm
+extern concrete_boot        ; Concrete envp geometry scanner (Story 1.1)
+extern concrete_shm_init    ; Concrete SHM slab + UDP wake-up (Story 1.2)
+extern concrete_state_init  ; AVX2 capability probe (Story 1.3)
+extern concrete_telemetry_start ; KVM2 RED telemetry producer (Story 1.4)
+extern concrete_dataplane_start ; KVC2 command plane (Stories 2.1-2.3)
+extern grid_start               ; KVGR grid control plane (Stories 3.1-3.3)
+extern shutdown_init            ; SIGTERM/SIGINT signalfd setup (Story 4.1)
+extern shutdown_spawn_monitor
+extern shutdown_mark_ready
 
 section .data
     ; sockaddr_in structure for IPv4
@@ -47,6 +58,7 @@ section .data
     tv_timeout   dq 1, 0            ; 1 second timeout for Keep-Alive sockets.
                                     ; 10ms was too aggressive: under high VU load it closed
                                     ; idle keep-alive connections mid-handshake (EOF/RST).
+    tv_sndtimeout dq 0, 50000        ; 50ms SO_SNDTIMEO: a slow client can't pin a reader.
     ; TCP_NODELAY optval (int = 1)
     nodelay_one  dd 1
     keep_alive_str db "keep-alive"
@@ -92,6 +104,10 @@ _start:
     mov r10, 8
     syscall
 
+    ; --- Step 0b: Block SIGTERM/SIGINT process-wide (signalfd consumer) ---
+    ; Must precede every thread creation so the mask is inherited.
+    call shutdown_init
+
     ; --- Step 1: Dynamic Configuration ---
     mov r8, [rsp]
     lea rdx, [rsp + 16 + r8*8]
@@ -102,6 +118,20 @@ _start:
     lea rdi, [rsp + 16 + r8*8]
     call parse_log_level
     mov [log_level], al
+
+    ; --- Step 2.5: Concrete boot geometry (envp scan, node id, block validation) ---
+    ; Strict opt-in: with ROCK_CONCRETE_ENABLED unset/0 this performs no
+    ; Concrete syscall and skips every geometry check (Story 1.1 AC 1).
+    mov r8, [rsp]
+    lea rdi, [rsp + 16 + r8*8]
+    call concrete_boot
+
+    ; --- Step 2.6: Concrete SHM slab + UDP wake-up socket (no-op if disabled) ---
+    call concrete_shm_init
+    call concrete_state_init
+    call concrete_telemetry_start
+    call concrete_dataplane_start
+    call grid_start
 
     ; --- Step 3: Storage Mapping ---
     call init_storage
@@ -140,6 +170,9 @@ _start:
     lea rsi, [msg_writer]
     mov rdx, len_writer
     call log_msg
+
+    ; --- Step 5b: Graceful-shutdown monitor thread ---
+    call shutdown_spawn_monitor
 
     ; --- Step 6: Network Stack Initialization ---
     mov rax, 41                 ; sys_socket
@@ -193,6 +226,9 @@ _start:
     lea rsi, [msg_start]
     mov rdx, len_start
     call log_msg
+
+    ; Boot is complete: readiness can now flip to 200.
+    call shutdown_mark_ready
 
     ; --- Step 8: Initialize TLS self-pointers and set parent FS base ---
     xor rcx, rcx
@@ -279,6 +315,15 @@ reader_entry:
     mov r8, 16                  ; sizeof(timeval)
     syscall
 
+    ; 🛡️ Set SO_SNDTIMEO (50ms): bounded blocking writes under client backpressure.
+    mov rax, 54                 ; sys_setsockopt
+    mov rdi, [fs:TLS_CLIENT_FD]
+    mov rsi, 1                  ; SOL_SOCKET
+    mov rdx, 21                 ; SO_SNDTIMEO
+    lea r10, [tv_sndtimeout]    ; struct timeval
+    mov r8, 16                 ; sizeof(timeval)
+    syscall
+
     ; 🛡️ Set TCP_NODELAY: the HTTP response is emitted as several write()
     ; calls (headers / content-length / delimiter / body). With Nagle
     ; enabled each subsequent segment waits for the ACK of the previous
@@ -305,13 +350,12 @@ reader_entry:
     mov rcx, 1024               ; 8192 bytes
     rep stosq
 
-    ; --- 3. Fresh Read from Socket ---
-    mov rax, 0                  ; sys_read
+    ; --- 3. Fresh Read from Socket (framed: headers + Content-Length body) ---
     mov rdi, [fs:TLS_CLIENT_FD]
     mov r11, [fs:TLS_SELF]
     lea rsi, [r11 + TLS_REQUEST_BUF]
     mov rdx, 8191
-    syscall
+    call read_full_request
 
     test rax, rax
     jle .close_client
@@ -330,6 +374,14 @@ reader_entry:
     call check_keep_alive
     mov byte [fs:TLS_KA_FLAG], al
     pop rax
+
+    ; --- 5b. W3C traceparent (validated; malformed headers are ignored) ---
+    mov r11, [fs:TLS_SELF]
+    lea rsi, [r11 + TLS_TRACEPARENT]
+    lea rdi, [r11 + TLS_REQUEST_BUF]
+    call parse_traceparent
+    mov r11, [fs:TLS_SELF]
+    mov [r11 + TLS_TP_VALID], al
 
     ; --- 6. Route Dispatch ---
     mov rdi, [fs:TLS_CLIENT_FD]

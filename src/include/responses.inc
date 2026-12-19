@@ -79,8 +79,16 @@ section .data
     hdr_200_dyn     db "HTTP/1.1 200 OK", 0x0D, 0x0A
                     db "Connection: keep-alive", 0x0D, 0x0A
                     db "Content-Type: application/octet-stream", 0x0D, 0x0A
-                    db "Content-Length: "
     len_200_dyn     equ $ - hdr_200_dyn
+
+    hdr_cl_prefix   db "Content-Length: "
+    len_cl_prefix   equ $ - hdr_cl_prefix
+
+    hdr_tp_prefix   db "traceparent: "
+    len_tp_prefix   equ $ - hdr_tp_prefix
+
+    hdr_crlf        db 0x0D, 0x0A
+    len_crlf        equ $ - hdr_crlf
 
     ; Header/Body separator
     hdr_crlf_crlf   db 0x0D, 0x0A, 0x0D, 0x0A

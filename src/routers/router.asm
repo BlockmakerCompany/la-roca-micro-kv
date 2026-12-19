@@ -5,12 +5,14 @@
 ;                 Implements global security filtering before dispatching.
 ; -----------------------------------------------------------------------------
 %include "config.inc"
+%include "concrete.inc"
 
 ; --- External Modules ---
 extern route_system
 extern route_keys
 extern handle_404
 extern secure_path_scan       ; From security.asm
+extern kvm2_active, kvm2_http_total
 
 section .text
     global route_request
@@ -27,6 +29,8 @@ route_request:
 
     mov r12, rdi                ; r12 = Client Socket FD
     mov r13, rsi                ; r13 = Raw Request Buffer
+
+    TELEM_INC kvm2_http_total   ; KVM2 RED counter (no-op unless telemetry is on)
 
     TRACE "New request received. Running global security scan..."
 

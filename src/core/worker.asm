@@ -6,6 +6,7 @@
 ;                 futex-based multi-producer / single-consumer pair.
 ; -----------------------------------------------------------------------------
 %include "config.inc"
+%include "concrete.inc"
 
 ; --- Telemetry Macro (no-op) ---
 %macro DEBUG_LOG 1
@@ -13,7 +14,10 @@
 
 extern handle_set
 extern handle_del
+extern handle_set_shm           ; Concrete-origin SET (Story 2.2)
+extern handle_del_shm           ; Concrete-origin DEL (Story 2.2)
 extern flush_all_shards     ; 🛡️ GROUP COMMIT: batch msync of all shards
+extern kvm2_active, kvm2_err_5xx
 
 ; --- Futex / Queue constants ---
 %define SYS_FUTEX       202
@@ -21,7 +25,11 @@ extern flush_all_shards     ; 🛡️ GROUP COMMIT: batch msync of all shards
 %define FUTEX_WAKE      1
 %define QUEUE_CAPACITY  64
 %define QUEUE_MASK      63
-%define JOB_SIZE        8208
+%define JOB_SIZE        8240
+%define JOB_OFF_SOURCE  8208    ; qword: 0 = HTTP_FD, 1 = CONCRETE_SHM
+%define JOB_OFF_REQ_ID  8216    ; qword: KVC2 req_id (SHM origin)
+%define JOB_OFF_KEYLEN  8224    ; qword
+%define JOB_OFF_VALLEN  8232    ; qword
 %define FLUSH_EVERY     128       ; group-commit: msync shards every N writes (MS_ASYNC).
                                   ; Durability per-write is already guaranteed by the O_DSYNC WAL;
                                   ; raising this only defers the (now non-blocking) shard writeback,
@@ -33,6 +41,17 @@ section .data
     ; Bounds the producer's wait on a full queue (so a dead writer can't hang the
     ; readers forever) and gives the writer a periodic idle wakeup.
     wait_timeout dq 1, 0          ; 1 second
+    wait_timeout_5ms dq 0, 5000000 ; bounded producer wait before load shedding
+
+    extern http_shed_on_full
+
+    msg_503_shed db "HTTP/1.1 503 Service Unavailable", 0x0D, 0x0A
+                 db "Retry-After: 1", 0x0D, 0x0A
+                 db "Connection: close", 0x0D, 0x0A
+                 db "Content-Type: application/json", 0x0D, 0x0A
+                 db "Content-Length: 33", 0x0D, 0x0A, 0x0D, 0x0A
+                 db '{"error":"RING_BUFFER_SATURATED"}'
+    len_503_shed equ $ - msg_503_shed
 
 section .bss
     global queue_head
@@ -44,12 +63,13 @@ section .bss
     producer_lock resd 1
     dirty_count   resq 1          ; writes since last group commit
 
-    ; Array of 64 Jobs. Each job is 8208 bytes (64 * 8208 = 525312 bytes)
-    job_queue     resb 525312
+    ; Array of 64 Jobs. Each job is 8240 bytes (64 * 8240 = 527360 bytes)
+    job_queue     resb 527360
 
 section .text
     global writer_entry_point
     global enqueue_job
+    global enqueue_job_shm
 
 ; =============================================================================
 ; PRODUCER SPINLOCK HELPERS
@@ -89,12 +109,27 @@ writer_entry_point:
 
     mov rdx, [r14]            ; FD
     mov r12, [r14 + 8]        ; Opcode
+
+    ; Concrete-origin jobs carry key+value inline and answer via KVR2.
+    cmp qword [r14 + JOB_OFF_SOURCE], 1
+    je .shm_job
+
     lea rsi, [r14 + 16]       ; Buffer
 
     cmp r12, 1
     je .do_set
     cmp r12, 2
     je .do_del
+    jmp .job_done
+
+.shm_job:
+    mov rdi, r14
+    cmp r12, 1
+    jne .shm_del
+    call handle_set_shm
+    jmp .job_done
+.shm_del:
+    call handle_del_shm
     jmp .job_done
 
 .do_set:
@@ -165,24 +200,42 @@ enqueue_job:
     ; Queue is full: release lock before sleeping to avoid blocking other producers
     call release_producer_lock
 
-    ; Sleep until the writer advances queue_head (frees a slot).
-    ; RBX holds observed queue_head; if writer advanced it, FUTEX_WAIT returns -EAGAIN.
+    ; Bounded wait (5ms). Never block the event loop indefinitely on a full ring.
     mov rax, SYS_FUTEX
     lea rdi, [queue_head]
     mov rsi, FUTEX_WAIT
     mov rdx, rbx              ; expected value = current head
-    lea r10, [wait_timeout]   ; bounded wait (1s): never hang on a dead writer
+    lea r10, [wait_timeout_5ms]
     syscall
-    ; 0 = woken, -EAGAIN (-11) = head advanced, -ETIMEDOUT (-110) = timeout.
-    cmp rax, 0
-    je .enqueue_retry
-    cmp rax, -11
-    je .enqueue_retry
-    jmp .give_up               ; timeout/error: writer likely dead, drop the job
+
+    ; One more chance after the bounded wait.
+    call acquire_producer_lock
+    mov rax, [queue_tail]
+    mov rbx, [queue_head]
+    mov rcx, rax
+    sub rcx, rbx
+    cmp rcx, QUEUE_CAPACITY
+    jb .slot_ready
+    call release_producer_lock
+
+    ; Still saturated: deterministic load shedding (503) or legacy drop.
+    cmp byte [http_shed_on_full], 0
+    je .give_up
+
+    TELEM_INC kvm2_err_5xx
+    mov rax, 1
+    mov rdi, r12
+    lea rsi, [msg_503_shed]
+    mov rdx, len_503_shed
+    syscall
+    ; Leave the socket to the reader loop, which closes it (no handoff, no KA).
+    mov byte [fs:TLS_KA_FLAG], 0
+    jmp .exit_shed
 
 .give_up:
     ; Do NOT set TLS_ASYNC_HANDOFF: the reader sees 0 and closes the socket
     ; itself instead of waiting on a writer that is no longer draining.
+.exit_shed:
     pop r14
     pop r13
     pop r12
@@ -199,6 +252,7 @@ enqueue_job:
 
     mov [rbx], r12            ; FD
     mov [rbx + 8], r13        ; Opcode
+    mov qword [rbx + JOB_OFF_SOURCE], 0  ; HTTP origin
 
     lea rdi, [rbx + 16]
     mov rsi, r14
@@ -221,6 +275,95 @@ enqueue_job:
 
     mov byte [fs:TLS_ASYNC_HANDOFF], 1
 
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+; =============================================================================
+; enqueue_job_shm: non-blocking producer used by the "KVC2" data plane.
+; Input:  RDI = req_id, RSI = opcode (1=SET, 2=DEL), RDX = key ptr,
+;         RCX = key_len, R8 = value ptr, R9 = value_len
+; Output: RAX = 0 enqueued, 1 ring full (caller answers KVR2 BACKPRESSURE)
+; Never sleeps on FUTEX_WAIT: the 1ms scanner thread must stay non-blocking.
+; =============================================================================
+enqueue_job_shm:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 16
+    mov [rbp - 8], r8            ; value pointer
+    mov [rbp - 16], r9           ; value length
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov r12, rdi                ; req_id
+    mov r13, rsi                ; opcode
+    mov r14, rdx                ; key pointer
+    mov r15, rcx                ; key length
+
+    call acquire_producer_lock
+
+    mov rax, [queue_tail]
+    mov rbx, [queue_head]
+    mov rcx, rax
+    sub rcx, rbx
+    cmp rcx, QUEUE_CAPACITY
+    jb .slot_ready
+
+    call release_producer_lock
+    mov rax, 1                  ; ring full -> backpressure
+    jmp .exit
+
+.slot_ready:
+    mov rdx, rax
+    and rdx, QUEUE_MASK
+    imul rdx, JOB_SIZE
+    lea rbx, [job_queue + rdx]
+
+    mov qword [rbx], 0          ; no socket
+    mov [rbx + 8], r13
+
+    ; Key area: zero 32 bytes, then copy key_len bytes.
+    lea rdi, [rbx + 16]
+    xor eax, eax
+    mov rcx, 4
+    cld
+    rep stosq
+    lea rdi, [rbx + 16]
+    mov rsi, r14
+    mov rcx, r15
+    rep movsb
+
+    ; Value area.
+    lea rdi, [rbx + 48]
+    mov rsi, [rbp - 8]
+    mov rcx, [rbp - 16]
+    rep movsb
+
+    mov qword [rbx + JOB_OFF_SOURCE], 1
+    mov [rbx + JOB_OFF_REQ_ID], r12
+    mov [rbx + JOB_OFF_KEYLEN], r15
+    mov rax, [rbp - 16]
+    mov [rbx + JOB_OFF_VALLEN], rax
+
+    lock inc qword [queue_tail]
+    call release_producer_lock
+
+    mov rax, SYS_FUTEX
+    lea rdi, [queue_tail]
+    mov rsi, FUTEX_WAKE
+    mov rdx, 1
+    xor r10, r10
+    syscall
+
+    xor rax, rax
+.exit:
+    pop r15
     pop r14
     pop r13
     pop r12

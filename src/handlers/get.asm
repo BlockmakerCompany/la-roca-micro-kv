@@ -103,6 +103,35 @@ handle_get:
     mov rdx, len_200_dyn
     syscall
 
+    ; A2. W3C traceparent echo (only when the incoming header was valid)
+    mov r11, [fs:TLS_SELF]
+    cmp byte [r11 + TLS_TP_VALID], 0
+    je .no_tp
+    mov rax, 1
+    mov rdi, r13
+    lea rsi, [hdr_tp_prefix]
+    mov rdx, len_tp_prefix
+    syscall
+    mov rax, 1
+    mov rdi, r13
+    mov r11, [fs:TLS_SELF]
+    lea rsi, [r11 + TLS_TRACEPARENT]
+    mov rdx, 55
+    syscall
+    mov rax, 1
+    mov rdi, r13
+    lea rsi, [hdr_crlf]
+    mov rdx, len_crlf
+    syscall
+.no_tp:
+
+    ; A3. Content-Length prefix
+    mov rax, 1
+    mov rdi, r13
+    lea rsi, [hdr_cl_prefix]
+    mov rdx, len_cl_prefix
+    syscall
+
     ; B. Dynamic Content-Length Value
     pop rdx
     mov rax, 1

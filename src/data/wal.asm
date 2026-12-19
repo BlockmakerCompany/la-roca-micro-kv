@@ -12,9 +12,11 @@
 ; [+39] Value (985 bytes, raw binary)
 ; -----------------------------------------------------------------------------
 %include "config.inc"
+%include "concrete.inc"
 
 extern wal_fd
 extern calculate_crc32      ; From security.asm
+extern kvm2_active, kvm2_wal_lsn
 
 section .bss
     wal_buf resb 1024
@@ -92,6 +94,9 @@ append_wal:
     lea rsi, [wal_buf]
     mov rdx, 1024
     syscall
+
+    ; 8. WAL committed LSN counter (single writer thread; also read by KVM2/KVR2).
+    add qword [kvm2_wal_lsn], 1024
 
     pop r15
     pop r14

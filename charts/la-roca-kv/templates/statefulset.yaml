@@ -1,0 +1,130 @@
+{{- if and .Values.concrete.enabled .Values.concrete.grid.enabled -}}
+{{- if gt (int .Values.replicaCount) 16 -}}
+{{- fail "replicaCount must be <= 16 when concrete.grid.enabled: the KVGR protocol uses Blocks 48..63 (16 nodes max)" -}}
+{{- end -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "la-roca-kv.fullname" . }}
+  labels:
+    {{- include "la-roca-kv.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  serviceName: {{ include "la-roca-kv.fullname" . }}-mesh
+  selector:
+    matchLabels:
+      {{- include "la-roca-kv.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "la-roca-kv.selectorLabels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: la-roca-kv
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: ROCK_PORT
+              value: "8080"
+            - name: ROCK_CONCRETE_ENABLED
+              value: {{ ternary "1" "0" .Values.concrete.enabled | quote }}
+            - name: CONCRETE_SHM
+              value: /dev/shm/concrete.data
+            - name: CONCRETE_PORT
+              value: {{ .Values.concrete.port | quote }}
+            - name: KV_CONCRETE_TELEMETRY_ENABLED
+              value: {{ ternary "1" "0" (and .Values.concrete.enabled .Values.concrete.telemetry.enabled) | quote }}
+            - name: KV_CONCRETE_TELEMETRY_MS
+              value: {{ .Values.concrete.telemetry.ms | quote }}
+            - name: KV_CONCRETE_DATA_ENABLED
+              value: {{ ternary "1" "0" (and .Values.concrete.enabled .Values.concrete.dataPlane.enabled) | quote }}
+            - name: ROCK_CONCRETE_GRID
+              value: {{ ternary "1" "0" (and .Values.concrete.enabled .Values.concrete.grid.enabled) | quote }}
+            - name: ROCK_DRAIN_GRACE_MS
+              value: "250"
+            {{- if and .Values.concrete.enabled .Values.concrete.grid.enabled }}
+            - name: ROCK_NODE_ID
+              value: auto
+            - name: KV_CONCRETE_NODES
+              value: {{ .Values.replicaCount | quote }}
+            - name: ROCK_SHARD_MASK
+              value: {{ include "la-roca-kv.shardMask" . | quote }}
+            - name: ROCK_REDIRECT_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CONCRETE_MESH_HOST
+              value: {{ include "la-roca-kv.fullname" . }}-mesh
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /v1/health/live
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /v1/health/ready
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/db
+            {{- if .Values.concrete.enabled }}
+            - name: concrete-shm
+              mountPath: /dev/shm
+            {{- end }}
+        {{- if .Values.concrete.enabled }}
+        - name: concrete
+          image: "{{ .Values.concrete.image.repository }}:{{ .Values.concrete.image.tag }}"
+          imagePullPolicy: {{ .Values.concrete.image.pullPolicy }}
+          env:
+            - name: CONCRETE_PORT
+              value: {{ .Values.concrete.port | quote }}
+            {{- if and .Values.concrete.grid.enabled }}
+            - name: CONCRETE_MESH_HOST
+              value: {{ include "la-roca-kv.fullname" . }}-mesh
+            {{- end }}
+          ports:
+            - name: mesh
+              containerPort: {{ .Values.concrete.port }}
+              protocol: UDP
+          volumeMounts:
+            - name: concrete-shm
+              mountPath: /dev/shm
+        {{- end }}
+      volumes:
+        {{- if not .Values.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+        {{- if .Values.concrete.enabled }}
+        - name: concrete-shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
+        {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - {{ .Values.persistence.accessMode }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}

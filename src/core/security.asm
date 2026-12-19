@@ -10,6 +10,7 @@ section .text
     global secure_path_scan
     global check_int_overflow
     global calculate_crc32
+    global calculate_crc32c
 
 ; -----------------------------------------------------------------------------
 ; secure_path_scan: Scans a buffer for dangerous Path Traversal sequences (..).
@@ -64,6 +65,33 @@ calculate_crc32:
     not eax                     ; Final XOR (Standard CRC32 requirement)
     pop rcx
     pop rsi
+    ret
+
+; -----------------------------------------------------------------------------
+; calculate_crc32c: Hardware CRC32C (Castagnoli) over qword chunks + byte tail.
+; Input:  RSI = buffer pointer, RCX = length
+; Output: EAX = CRC32C
+; -----------------------------------------------------------------------------
+calculate_crc32c:
+    mov eax, 0xFFFFFFFF
+    mov r8, rcx
+    shr r8, 3
+    jz .tail
+.qloop:
+    crc32 rax, qword [rsi]
+    add rsi, 8
+    dec r8
+    jnz .qloop
+.tail:
+    and ecx, 7
+    jz .done
+.tloop:
+    crc32 eax, byte [rsi]
+    inc rsi
+    dec rcx
+    jnz .tloop
+.done:
+    not eax
     ret
 
 ; -----------------------------------------------------------------------------

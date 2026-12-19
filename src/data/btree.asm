@@ -235,7 +235,10 @@ btree_insert:
     ; -------------------------------------------------------------
     ; B+ TREE 2-LEVEL SPLIT (Mega-Page Mode, dynamic entry width)
     ; -------------------------------------------------------------
-    ; Allocate Sibling
+    ; Allocate Sibling. _bump_alloc operates on the SHARD header via RDI,
+    ; so RDI must be re-armed with the shard base (it may hold a leaf
+    ; entry pointer from the search above).
+    mov rdi, r13
     mov rcx, PAGE_SIZE
     call _bump_alloc
     mov r10, rax                 ; r10 = sibling page offset
@@ -268,6 +271,7 @@ btree_insert:
     mov [r8 + NODE_OFFSET_NEXT], r10
 
     ; Create Directory Root
+    mov rdi, r13                    ; RDI was advanced by the entry copy
     mov rcx, PAGE_SIZE
     call _bump_alloc
     mov r9, rax

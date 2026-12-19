@@ -1,0 +1,62 @@
+# Default values for the la-roca-kv chart.
+# Three topologies from one chart:
+#   1. standalone      : concrete.enabled=false                       (default)
+#   2. co-located SHM  : concrete.enabled=true,  concrete.grid.enabled=false
+#   3. distributed grid: concrete.enabled=true,  concrete.grid.enabled=true
+
+replicaCount: 1
+
+image:
+  repository: blockmaker/la-roca-kv
+  pullPolicy: IfNotPresent
+  tag: ""  # defaults to Chart.appVersion
+
+service:
+  type: ClusterIP
+  port: 8080
+
+resources:
+  limits:
+    cpu: "1"
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+persistence:
+  enabled: true
+  size: 1Gi
+  accessMode: ReadWriteOnce
+
+# Concrete SHM bridge (opt-in).
+concrete:
+  enabled: false
+  image:
+    repository: blockmaker/concrete
+    pullPolicy: IfNotPresent
+    tag: "latest"
+  port: 9090
+  telemetry:
+    enabled: false
+    ms: 100
+  dataPlane:
+    enabled: false
+  grid:
+    enabled: false
+    # Optional explicit masks, e.g. ["a-i", "j-r", "s-z,misc"].
+    # They are joined with '|' and each pod selects its entry by ordinal.
+    # When empty, the engine partitions the 27 shards evenly
+    # (ROCK_SHARD_MASK=auto + KV_CONCRETE_NODES=replicaCount).
+    shardMasks: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

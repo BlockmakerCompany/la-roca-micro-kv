@@ -10,6 +10,7 @@ extern get_shard_ptr
 extern handle_get, handle_scan, handle_400, handle_404
 extern enqueue_job
 extern rt_key_size
+extern grid_route_request      ; 307 / 503 distributed routing (Story 3.3)
 
 ; NOTE: validated_key, q_prefix, q_startkey and q_limit now live in each
 ; thread's TLS block (see config.inc). They are accessed as fs:[TLS_*].
@@ -93,6 +94,15 @@ route_keys:
     pop rsi
     TRACE "Path traversal scan: CLEAN"
     ; --- END SECURITY GUARD ---
+
+    ; --- GRID OWNERSHIP ROUTING (307 redirect / 503 orphan shard) ---
+    push rsi                    ; grid_route clobbers rsi; keep the URI pointer
+    mov rdi, r12
+    mov rsi, r13
+    call grid_route_request
+    pop rsi
+    test rax, rax
+    jnz .handled
 
     ; Determine logic path based on character after "/keys"
     mov al, [rsi + 5]

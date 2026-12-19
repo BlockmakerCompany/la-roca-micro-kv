@@ -5,6 +5,54 @@ El formato sigue Keep a Changelog y este proyecto usa versionado semántico.
 
 ## [Unreleased]
 
+## [v2.0.0] - 2026-12-18
+
+### Added
+- **Concrete SHM bridge (Epic 1):** zero-heap `envp` scanner with HOSTNAME
+  ordinal derivation (`ROCK_NODE_ID=auto`) and 64-bit block-occupancy geometry
+  guard (`exit 5`) in `src/concrete/concrete_geom.asm`; 4096-byte slab lifecycle
+  with dirty-bitmap publication and non-blocking UDP wake-up
+  (`concrete_shm.asm`); `X-Concrete-Block` materialization and AVX2 stabilized
+  `GET /state/N` (`concrete_state.asm`); `"KVM2"` RED telemetry on a timerfd
+  (`concrete_telemetry.asm`).
+- **Zero-copy data plane (Epic 2):** 1 ms `"KVC2"` descriptor scanner with
+  hardware CRC32C, 50-tick out-of-order healing, dedup and target filtering
+  (`concrete_cmd_rx.asm`); direct SWMR dispatch of GET/SCAN and futex-ring
+  SET/DEL (`concrete_dispatch.asm`); anti-torn `"KVR2"` mailboxes with
+  multi-block dirty masks (`concrete_mailbox.asm`).
+- **Grid control plane (Epic 3):** `"KVGR"` slot telemetry and clock-skew-safe
+  peer eviction (`grid/grid_slot.asm`); 27-bit `ROCK_SHARD_MASK` grammar
+  (`hex`, ranges, `misc`, `auto`, per-node lists) with an `exit 4` split-brain
+  audit (`grid/shard_mask.asm`); pressure-aware `307` routing, orphan `503`
+  and `GET /meta` (`grid/grid_route.asm`).
+- **Day-2 operations (Epic 4):** `signalfd4`-based graceful shutdown with Grid
+  drain, ring drain, `MS_SYNC` shard flush and WAL `fdatasync`
+  (`src/ops/shutdown.asm`); `/v1/health/{live,ready}` probes; `SO_SNDTIMEO`,
+  bounded futex wait + deterministic `503` shedding; W3C `traceparent`
+  validation/echo; official Helm chart `charts/la-roca-kv` with opt-in
+  Concrete sidecar and 16-node Grid ceiling.
+
+### Changed
+- HTTP request framing: `read_full_request` now reassembles split TCP segments
+  (headers + Content-Length body) and tolerates bare-LF header terminators.
+- Writer ring jobs now carry an origin tag (`HTTP_FD` vs `CONCRETE_SHM`) and
+  KVC2 metadata; ring capacity and backpressure remain futex-based.
+- `GET /ready` is now routed and shares readiness semantics with
+  `/v1/health/ready`.
+
+### Fixed
+- `log_msg` clobbered callee-saved `RBX`, corrupting the WAL fd held by the
+  recovery loop and silently stopping replay after the first record.
+- `handle_set` matched `"Con"` anywhere, so `X-Concrete-Block` could be parsed
+  as `Content-Length`; the scan is now anchored at header line starts.
+
+### Tests
+- New suites: `tests/unit` (C geometry/mask), `tests/concrete` (bridge, KVM2,
+  KVC2/KVR2, SHM concurrency), `tests/grid` (ownership guard, 3-node routing and
+  distributed scan, owner selection), `tests/ops` (shutdown, probes, sockets,
+  traceparent, backpressure) and `tests/k8s` (Helm matrix). Run with
+  `tests/run_concrete_tests.sh`.
+
 ## [v1.3.0] - 2026-11-30
 
 ### Fixed

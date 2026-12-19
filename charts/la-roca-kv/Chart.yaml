@@ -1,0 +1,11 @@
+apiVersion: v2
+name: la-roca-kv
+description: La Roca Micro-KV - zero-dependency x86_64 assembly key-value store with opt-in Concrete SHM and Grid support.
+type: application
+version: 2.0.0
+appVersion: "2.0.0"
+keywords:
+  - key-value
+  - assembly
+  - concrete
+  - shared-memory

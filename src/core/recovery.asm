@@ -9,6 +9,8 @@
 
 extern wal_fd
 extern get_shard_ptr
+extern get_shard_index
+extern shard_mask_check
 extern btree_insert
 extern btree_delete
 extern calculate_crc32
@@ -84,6 +86,12 @@ recover_from_wal:
 
     ; --- 4. Replay Operation Logic (New Offsets) ---
     ; Layout: [CRC(4) | Op(1) | Len(2) | Key(32) | Val(985)]
+
+    ; Split-brain guard: persisted data for an unowned shard aborts with exit 4.
+    lea rsi, [recovery_buf + 7]
+    call get_shard_index
+    mov rdi, rax
+    call shard_mask_check
 
     ; Keys are now at offset +7.
     lea rsi, [recovery_buf + 7]
